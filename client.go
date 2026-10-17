@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
 type Config struct {
@@ -367,3 +368,122 @@ const (
 	USD Currency = "USD"
 	CNY Currency = "CNY"
 )
+
+// SearchRequest is a web search quer with common search syntax.
+// https://api-docs.deepseek.com/api/search
+// https://api-docs.deepseek.com/guides/search#query-operators
+type SearchRequest struct {
+	Query        string `json:"query"`                 // 1 to 128 Unicode characters, cannot be all whitespace; supports `site:`, `-site:`, `-`, `-"..."`, `"..."`, `lang:`, `after:`, and `before:` operators
+	Count        int    `json:"count,omitzero"`        // number of results to return, between 1 and 50, server default 10; does not affect the per-request price
+	OriQuestion  string `json:"ori_question,omitzero"` // user's original question that triggered the search, between 1 and 128 characters; improves query understanding
+	Localization string `json:"localization,omitzero"` // optional IP address used to localize search results
+	NeedContent  bool   `json:"need_content,omitzero"` // whether to return page content in SearchResult.Content; it is always an empty string when false
+}
+
+type SearchResponse struct {
+	Results []SearchResult `json:"results"` // Empty when the query matches no results.
+}
+
+type SearchResult struct {
+	RerankScore float64    `json:"rerank_score"` // relevance score from 0 to 3 combining relevance, authority, and freshness; 1.5 or above is high quality
+	Title       string     `json:"title"`
+	URL         string     `json:"url"`
+	Snippet     string     `json:"snippet"`   // A short summary related to the query, typically 100 to 200 characters, intended for display in a UI.
+	Summary     string     `json:"summary"`   // A long summary related to the query, typically 600 to 800 characters, intended to be read by a model.
+	Content     string     `json:"content"`   // Page content, empty when NeedContent is false or when the content is unavailable.
+	SiteName    string     `json:"site_name"` // Empty when unavailable.
+	SiteIcon    string     `json:"site_icon"` // Empty when unavailable.
+	Date        *time.Time `json:"date"`      // Publication time
+	Authority   int        `json:"authority"` // authority tier of the page, 0 to 4 (-1 means unknown); 3 or above is highly authoritative
+}
+
+// Search finds web pages for a query and returns structured results.
+// Billed per successful request, not by tokens or by the number of returned results.
+// https://api-docs.deepseek.com/api/search
+func (s Client) Search(ctx context.Context, r SearchRequest) (*SearchResponse, error) {
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+
+	url := s.Config.BaseURL + "/v1/tools/search"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", "application/json")
+	req.Header.Add("Accept", "application/json")
+	req.Header.Add("Authorization", "Bearer "+s.Secrets.Token)
+
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			slog.ErrorContext(ctx, "cannot read body", "error", err)
+		}
+		return nil, &Error{HTTPStatusCode: resp.StatusCode, Body: string(body)}
+	}
+
+	var res SearchResponse
+	if err := json.UnmarshalRead(resp.Body, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+type FetchRequest struct {
+	URL string `json:"url"` // page URL to fetch, at most 8192 characters, HTTP(S) with a host and no username or password
+}
+
+type FetchResponse struct {
+	Title   string `json:"title"`   // Empty when the title is unavailable.
+	Content string `json:"content"` // Page content as Markdown.
+}
+
+// Fetch retrieves a single web page and returns its content as Markdown.
+// Billed per successful request, not by tokens or by the number of returned results.
+// https://api-docs.deepseek.com/api/fetch
+func (s Client) Fetch(ctx context.Context, r FetchRequest) (*FetchResponse, error) {
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+
+	url := s.Config.BaseURL + "/v1/tools/fetch"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", "application/json")
+	req.Header.Add("Accept", "application/json")
+	req.Header.Add("Authorization", "Bearer "+s.Secrets.Token)
+
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			slog.ErrorContext(ctx, "cannot read body", "error", err)
+		}
+		return nil, &Error{HTTPStatusCode: resp.StatusCode, Body: string(body)}
+	}
+
+	var res FetchResponse
+	if err := json.UnmarshalRead(resp.Body, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}

@@ -1,6 +1,7 @@
 package godeepseek_test
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	godeepseek "github.com/ndx-technologies/go-deepseek"
 )
@@ -151,6 +153,209 @@ func TestClient_ChatCompletions(t *testing.T) {
 	})
 }
 
+func TestClient_Search(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network")
+	}
+
+	var config godeepseek.Config
+	config = config.WithDefaults()
+
+	var secrets godeepseek.Secrets
+	secrets.Token = os.Getenv("DEEPSEEK_TOKEN")
+
+	client := godeepseek.Client{Config: config, Secrets: secrets, HTTPClient: http.DefaultClient}
+
+	resp, err := client.Search(t.Context(), godeepseek.SearchRequest{
+		Query: "DeepSeek API documentation",
+		Count: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp == nil {
+		t.Fatal("got nil response")
+	}
+
+	t.Logf("results: %d", len(resp.Results))
+	for i, r := range resp.Results {
+		t.Logf("result[%d]: score=%.2f authority=%d date=%v title=%q url=%q", i, r.RerankScore, r.Authority, r.Date, r.Title, r.URL)
+	}
+
+	if len(resp.Results) == 0 {
+		t.Fatal("got empty results")
+	}
+
+	for i, r := range resp.Results {
+		if r.Title == "" {
+			t.Errorf("result[%d]: empty title", i)
+		}
+		if r.URL == "" {
+			t.Errorf("result[%d]: empty url", i)
+		}
+		if r.Snippet == "" && r.Summary == "" {
+			t.Errorf("result[%d]: empty snippet and summary", i)
+		}
+	}
+}
+
+func TestClient_Search_Date(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network")
+	}
+
+	var config godeepseek.Config
+	config = config.WithDefaults()
+
+	var secrets godeepseek.Secrets
+	secrets.Token = os.Getenv("DEEPSEEK_TOKEN")
+
+	client := godeepseek.Client{Config: config, Secrets: secrets, HTTPClient: http.DefaultClient}
+
+	resp, err := client.Search(t.Context(), godeepseek.SearchRequest{
+		Query: "DeepSeek V4 release news",
+		Count: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp == nil {
+		t.Fatal("got nil response")
+	}
+
+	var dated int
+	for i, r := range resp.Results {
+		t.Logf("result[%d]: date=%v site=%q title=%q", i, r.Date, r.SiteName, r.Title)
+		if r.Date == nil {
+			continue
+		}
+		dated++
+		if r.Date.Year() < 2000 {
+			t.Errorf("result[%d]: implausible date %v", i, r.Date)
+		}
+	}
+	if dated == 0 {
+		t.Error("no result had a date")
+	}
+}
+
+func TestClient_Search_NeedContent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network")
+	}
+
+	var config godeepseek.Config
+	config = config.WithDefaults()
+
+	var secrets godeepseek.Secrets
+	secrets.Token = os.Getenv("DEEPSEEK_TOKEN")
+
+	client := godeepseek.Client{Config: config, Secrets: secrets, HTTPClient: http.DefaultClient}
+
+	resp, err := client.Search(t.Context(), godeepseek.SearchRequest{
+		Query:       "DeepSeek API documentation site:api-docs.deepseek.com",
+		Count:       1,
+		NeedContent: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp == nil {
+		t.Fatal("got nil response")
+	}
+	if len(resp.Results) == 0 {
+		t.Fatal("got empty results")
+	}
+
+	r := resp.Results[0]
+	t.Logf("title=%q url=%q content=%d bytes", r.Title, r.URL, len(r.Content))
+
+	if r.Content == "" {
+		t.Error("got empty content with need_content=true")
+	}
+}
+
+func TestSearchResponse_Date(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		want    time.Time
+		wantNil bool
+	}{
+		{
+			name:  "rfc3339",
+			input: `{"results":[{"date":"2026-06-01T00:00:00+00:00"}]}`,
+			want:  time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:    "null",
+			input:   `{"results":[{"date":null}]}`,
+			wantNil: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp godeepseek.SearchResponse
+			if err := json.Unmarshal([]byte(tc.input), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if len(resp.Results) != 1 {
+				t.Fatalf("got %d results", len(resp.Results))
+			}
+
+			got := resp.Results[0].Date
+			if tc.wantNil {
+				if got != nil {
+					t.Fatalf("date = %v, want nil", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("date = nil")
+			}
+			if !got.Equal(tc.want) {
+				t.Errorf("date = %v, want %v", got.UTC(), tc.want)
+			}
+		})
+	}
+}
+
+func TestClient_Fetch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network")
+	}
+
+	var config godeepseek.Config
+	config = config.WithDefaults()
+
+	var secrets godeepseek.Secrets
+	secrets.Token = os.Getenv("DEEPSEEK_TOKEN")
+
+	client := godeepseek.Client{Config: config, Secrets: secrets, HTTPClient: http.DefaultClient}
+
+	resp, err := client.Fetch(t.Context(), godeepseek.FetchRequest{
+		URL: "https://example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp == nil {
+		t.Fatal("got nil response")
+	}
+
+	t.Logf("title=%q\ncontent:\n%s", resp.Title, resp.Content)
+
+	if resp.Title == "" {
+		t.Error("got empty title")
+	}
+	if resp.Content == "" {
+		t.Error("got empty content")
+	}
+	// The fetched page is localized, so only assert on a language-independent marker.
+	if !strings.Contains(strings.ToLower(resp.Content), "domain") {
+		t.Errorf("content does not mention domain: %q", resp.Content)
+	}
+}
+
 func TestClient_Models(t *testing.T) {
 	if testing.Short() {
 		t.Skip("network")
@@ -272,4 +477,86 @@ func TestClient_UserBalance_Error(t *testing.T) {
 	if apiErr.HTTPStatusCode != http.StatusBadRequest {
 		t.Error(apiErr.HTTPStatusCode)
 	}
+}
+
+func TestClient_Search_Error(t *testing.T) {
+	client := newErrorClient(http.StatusTooManyRequests, `{"error":{"message":"rate limited"}}`)
+
+	_, err := client.Search(t.Context(), godeepseek.SearchRequest{Query: "test"})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+
+	var apiErr *godeepseek.Error
+	if !errors.As(err, &apiErr) {
+		t.Errorf("errors.As: got %T (%v), want *godeepseek.Error", err, err)
+	}
+	if apiErr.HTTPStatusCode != http.StatusTooManyRequests {
+		t.Error(apiErr.HTTPStatusCode)
+	}
+}
+
+func TestClient_Fetch_Error(t *testing.T) {
+	client := newErrorClient(http.StatusNotFound, `{"error":{"message":"no content"}}`)
+
+	_, err := client.Fetch(t.Context(), godeepseek.FetchRequest{URL: "https://example.com"})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+
+	var apiErr *godeepseek.Error
+	if !errors.As(err, &apiErr) {
+		t.Errorf("errors.As: got %T (%v), want *godeepseek.Error", err, err)
+	}
+	if apiErr.HTTPStatusCode != http.StatusNotFound {
+		t.Error(apiErr.HTTPStatusCode)
+	}
+}
+
+// ExampleSearchRequest shows the query operators supported by the Search API.
+// https://api-docs.deepseek.com/guides/search#query-operators
+func ExampleSearchRequest() {
+	requests := []godeepseek.SearchRequest{
+		// Restrict results to the given site.
+		{Query: "DeepSeek site:github.com"},
+		// Target multiple sites by separating site: clauses with spaces and joining them with OR.
+		{Query: "DeepSeek site:github.com OR site:huggingface.co"},
+		// Exclude the given site; separate multiple sites with spaces.
+		{Query: "DeepSeek -site:example.com"},
+		// Exclude pages containing the term; separate multiple terms with spaces.
+		{Query: "DeepSeek -advertisement"},
+		// Exclude pages containing the exact phrase.
+		{Query: `DeepSeek -"release notes"`},
+		// Match an exact phrase.
+		{Query: `DeepSeek "exact phrase"`},
+		// Restrict results to the given language codes, separating multiple codes with commas.
+		{Query: "DeepSeek lang:zh,en"},
+		// Restrict results to pages published after a date.
+		{Query: "DeepSeek after:2025"},
+		{Query: "DeepSeek after:2025-01-01"},
+		// Restrict results to pages published before a date.
+		{Query: "DeepSeek before:2026"},
+		{Query: "DeepSeek before:2026-06-01"},
+	}
+
+	for _, r := range requests {
+		b, err := json.Marshal(r)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(string(b))
+	}
+
+	// Output:
+	// {"query":"DeepSeek site:github.com"}
+	// {"query":"DeepSeek site:github.com OR site:huggingface.co"}
+	// {"query":"DeepSeek -site:example.com"}
+	// {"query":"DeepSeek -advertisement"}
+	// {"query":"DeepSeek -\"release notes\""}
+	// {"query":"DeepSeek \"exact phrase\""}
+	// {"query":"DeepSeek lang:zh,en"}
+	// {"query":"DeepSeek after:2025"}
+	// {"query":"DeepSeek after:2025-01-01"}
+	// {"query":"DeepSeek before:2026"}
+	// {"query":"DeepSeek before:2026-06-01"}
 }
