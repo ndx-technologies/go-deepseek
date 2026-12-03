@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -559,4 +561,142 @@ func ExampleSearchRequest() {
 	// {"query":"DeepSeek after:2025-01-01"}
 	// {"query":"DeepSeek before:2026"}
 	// {"query":"DeepSeek before:2026-06-01"}
+}
+
+// DeepSeek's context cache hits only when the request token prefix is byte
+// identical across calls. Tool parameter schemas are maps, so the default
+// json/v2 marshaling order would otherwise change on every request and every
+// tool-call iteration would be billed as a cache miss.
+func TestClient_ChatCompletions_DeterministicPayload(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		bodies = append(bodies, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"x","model":"deepseek-flash","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	defer srv.Close()
+
+	client := godeepseek.Client{
+		Config:     godeepseek.Config{BaseURL: srv.URL},
+		Secrets:    godeepseek.Secrets{Token: "test"},
+		HTTPClient: srv.Client(),
+	}
+
+	req := godeepseek.ChatCompletionRequest{
+		Messages: []godeepseek.Message{{Role: godeepseek.User, Content: "hi"}},
+		Model:    godeepseek.DeepSeekFlash,
+		Tools: []godeepseek.Tool{{
+			Type: godeepseek.FunctionToolType,
+			Function: godeepseek.Function{
+				Name: "terminal",
+				Parameters: godeepseek.FunctionParameters{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{"type": "string", "b": 1, "a": 2, "c": 3},
+						"other":   map[string]any{"type": "string", "z": 1, "y": 2, "x": 3},
+					},
+					"required": []string{"command"},
+				},
+			},
+		}},
+	}
+
+	const calls = 1000
+	for range calls {
+		if _, err := client.ChatCompletions(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(bodies) != calls {
+		t.Fatalf("got %d bodies, want %d", len(bodies), calls)
+	}
+	for i := 1; i < len(bodies); i++ {
+		if bodies[i] != bodies[0] {
+			t.Fatalf("request %d payload differs from request 0:\n%s\n%s", i, bodies[0], bodies[i])
+		}
+	}
+}
+
+// recordBodies returns a client pointed at a server that records every request
+// payload and replies with response. Deterministic request bytes are what keeps
+// DeepSeek's prefix cache warm; these tests assert the property directly.
+func recordBodies(t *testing.T, response string) (*godeepseek.Client, func() []string) {
+	t.Helper()
+
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, response)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &godeepseek.Client{
+		Config:     godeepseek.Config{BaseURL: srv.URL},
+		Secrets:    godeepseek.Secrets{Token: "test"},
+		HTTPClient: srv.Client(),
+	}
+	return client, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), bodies...)
+	}
+}
+
+func assertAllBodiesEqual(t *testing.T, bodies []string, want int) {
+	t.Helper()
+	if len(bodies) != want {
+		t.Fatalf("got %d bodies, want %d", len(bodies), want)
+	}
+	for i := 1; i < len(bodies); i++ {
+		if bodies[i] != bodies[0] {
+			t.Fatalf("request %d payload differs from request 0:\n%s\n%s", i, bodies[0], bodies[i])
+		}
+	}
+}
+
+func TestClient_Search_DeterministicPayload(t *testing.T) {
+	client, bodies := recordBodies(t, `{"results":[]}`)
+
+	req := godeepseek.SearchRequest{
+		Query:        "illy coffee",
+		Count:        10,
+		OriQuestion:  "which coffee should I buy",
+		Localization: "13.7563,100.5018",
+		NeedContent:  true,
+	}
+
+	const calls = 1000
+	for range calls {
+		if _, err := client.Search(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAllBodiesEqual(t, bodies(), calls)
+}
+
+func TestClient_Fetch_DeterministicPayload(t *testing.T) {
+	client, bodies := recordBodies(t, `{"title":"Example","content":"hi"}`)
+
+	req := godeepseek.FetchRequest{URL: "https://example.com/page?b=2&a=1"}
+
+	const calls = 1000
+	for range calls {
+		if _, err := client.Fetch(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAllBodiesEqual(t, bodies(), calls)
 }

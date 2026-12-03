@@ -25,7 +25,6 @@ func (s Config) WithDefaults() Config {
 	return s
 }
 
-// Client implements deepseek API HTTP client.
 type Client struct {
 	Config     Config
 	Secrets    Secrets
@@ -36,7 +35,7 @@ type Client struct {
 // For higher cache hit rates do not change generation parameters or model once chat started.
 // https://api-docs.deepseek.com/api/create-chat-completion
 func (s Client) ChatCompletions(ctx context.Context, r ChatCompletionRequest) (*ChatCompletionResponse, error) {
-	payload, err := json.Marshal(r)
+	payload, err := json.Marshal(r, json.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +450,7 @@ type FetchResponse struct {
 // Billed per successful request, not by tokens or by the number of returned results.
 // https://api-docs.deepseek.com/api/fetch
 func (s Client) Fetch(ctx context.Context, r FetchRequest) (*FetchResponse, error) {
-	payload, err := json.Marshal(r)
+	payload, err := json.Marshal(r, json.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}
